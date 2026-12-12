@@ -2,7 +2,9 @@
 
 A modular pipeline for forecasting equity price series. It loads historical prices, transforms them into a stationary series, fits an ARIMA model, evaluates the forecast, and reconstructs predictions back into price space for plotting.
 
-The emphasis here is on doing the time-series methodology correctly — making the series stationary before modelling, verifying that it actually is, and validating in a way that doesn't leak future information — rather than on chasing the lowest error number. This README explains those choices, because they are the point.
+The emphasis here is on doing the time-series methodology correctly — making the series stationary before modelling, verifying that it actually is, and validating in a way that doesn't leak future information — rather than on chasing the lowest error number. This README explains those choices, because they are the point. It also says plainly where the pipeline doesn't yet do what the method calls for.
+
+**Status:** the transform, stationarity check, ARIMA fit and price reconstruction run end to end. Evaluation is the weak part: the reported RMSE comes from one long multi-step forecast over a fixed test window, not from walk-forward validation. See [Walk-forward validation](#walk-forward-validation-built-not-yet-wired-in).
 
 ---
 
@@ -25,10 +27,11 @@ cd Time-series-forecasting-system
 python -m venv venv && source venv/bin/activate
 pip install -r requirements.txt
 
+cd forecasting-system
 python main.py AAPL
 ```
 
-Pass any ticker as the argument. Configuration (date range, train ratio) lives in `config.py`.
+Pass any ticker as the argument. Run it from inside `forecasting-system/`, because the modules import each other by folder name. Configuration (date range, train ratio) lives in `config.py`.
 
 ---
 
@@ -56,9 +59,9 @@ is_stationary = result[1] < 0.05   # reject the unit-root null
 
 **Why:** the log-return transform usually produces a stationary series, but "usually" is not "always," and silently assuming it is how you ship a model built on a false premise. The ADF test makes the assumption explicit and checkable — if the p-value doesn't clear the threshold, that's a signal to difference further or reconsider, not to proceed blindly. The cost is one function call; the benefit is that a foundational assumption is verified instead of hoped for.
 
-### Walk-forward validation, not a single static split
+### Walk-forward validation (built, not yet wired in)
 
-The pipeline supports walk-forward validation: starting from an initial window, it refits the model at each step and forecasts one point ahead, rolling forward through the series.
+A walk-forward validator is implemented in `evaluation/walkfoward.py`: starting from an initial window, it refits the model at each step and forecasts one point ahead, rolling forward through the series.
 
 ```python
 for t in range(initial_window, len(series)):
@@ -68,7 +71,12 @@ for t in range(initial_window, len(series)):
     forecast = model.forecast(steps=1)[0]
 ```
 
-**Why:** a single train/test split is misleading for time series. Real forecasting only ever has *past* data available, but a static split lets you tune against one fixed future window, which quietly flatters the model. Walk-forward mirrors how a forecast is actually made in production — train on everything up to now, predict the next step, then move forward — so its error estimate is a far more honest picture of out-of-sample performance. It costs more compute (a refit per step), which is the deliberate trade for a trustworthy number.
+**`pipeline.py` doesn't call it yet.** The pipeline today fits once on the first 80% of the series (`TRAIN_RATIO` in `config.py`) and forecasts the whole remaining 20% in one go, about 450 trading days ahead.
+
+**Why that matters:** an ARIMA(1,0,1) forecast of returns settles at the series mean within a few steps, because each step ahead has less recent information to lean on. So for almost all of the test window, the "forecast" is a flat line at the average return, and the RMSE mostly measures how volatile the stock was, not how good the model is. A one-step-ahead walk-forward forecast is what actually tests the model, because every prediction uses all the data available up to that day, the way a real forecast would.
+
+The split itself is chronological, so it doesn't leak future data. The problem is what the number means, not cheating.
+
 
 ### Reconstruct prices from return forecasts
 
@@ -85,7 +93,7 @@ price_preds = last_price * np.exp(cumulative_returns)
 
 ## Evaluation
 
-Forecasts are scored with RMSE (root mean squared error) on the return series. A directional-accuracy metric (did the model get the sign of the move right?) is also implemented in `evaluation/metric.py` — sign accuracy often matters more than magnitude for trading-style use cases, though the current pipeline reports RMSE as the primary number.
+Forecasts are scored with RMSE (root mean squared error) on the return series. A directional-accuracy metric (did the model get the sign of the move right?) is implemented in `evaluation/metric.py`, but its call in `pipeline.py` is commented out, so only RMSE is reported today. Sign accuracy often matters more than magnitude for trading-style use cases, so it belongs back in once walk-forward is wired up.
 
 ---
 
@@ -96,6 +104,8 @@ Python · yfinance (price data) · Pandas · NumPy · Statsmodels (ARIMA, ADF) �
 ---
 
 ## Limitations & next steps
+
+- **Wire in walk-forward validation.** The validator exists but `pipeline.py` still uses one fixed split with a long multi-step forecast (see above). This is the first fix, because until it's done the RMSE doesn't measure forecasting skill.
 
 - **ARIMA order is fixed at (1, 0, 1).** A principled next step is to choose the order from ACF/PACF inspection or an information-criterion search (e.g. AIC) rather than fixing it by hand.
 - **Single model.** A naive baseline (forecast = last value, or the mean) belongs alongside ARIMA so improvements can be measured against a floor — a model is only "good" relative to the simplest thing that could work.
